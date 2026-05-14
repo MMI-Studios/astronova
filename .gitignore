@@ -1,0 +1,7 @@
+/target/
+/node_modules/
+/firmware/*
+!/firmware/.gitkeep
+*.log
+*.tmp
+*.bak

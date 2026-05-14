@@ -1,0 +1,11 @@
+[package]
+name = "dsp56362"
+version.workspace = true
+edition.workspace = true
+description = "Motorola DSP56362 emulation core for synthesizer emulation projects"
+license.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

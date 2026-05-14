@@ -1,0 +1,12 @@
+[package]
+name = "astronova-standalone"
+version.workspace = true
+edition.workspace = true
+description = "Standalone Astronova executable"
+license.workspace = true
+
+[dependencies]
+astronova-core = { path = "../astronova-core" }
+
+[lints]
+workspace = true

@@ -1,0 +1,15 @@
+[package]
+name = "astronova-plugin"
+version.workspace = true
+edition.workspace = true
+description = "DAW plugin binary boundary for Astronova"
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+astronova-core = { path = "../astronova-core" }
+
+[lints]
+workspace = true

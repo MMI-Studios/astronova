@@ -1,0 +1,12 @@
+[package]
+name = "astronova-core"
+version.workspace = true
+edition.workspace = true
+description = "Novation Supernova II emulation core built around the dsp56362 crate"
+license.workspace = true
+
+[dependencies]
+dsp56362 = { path = "../dsp56362" }
+
+[lints]
+workspace = true
