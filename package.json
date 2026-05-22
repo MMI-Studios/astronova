@@ -1,6 +1,6 @@
 {
   "name": "astronova",
-  "version": "0.1.0",
+  "version": "0.1.2",
   "description": "Rust workspace for a Novation Supernova II emulator built around a Motorola DSP56362 emulation crate.",
   "private": true,
   "license": "MIT OR Apache-2.0",

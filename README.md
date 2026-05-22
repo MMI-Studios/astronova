@@ -1,6 +1,6 @@
 # Astronova
 
-![Static Badge](https://img.shields.io/badge/Version-0.1.0-orange)
+![Static Badge](https://img.shields.io/badge/Version-0.1.2-orange)
 
 Astronova is a Rust workspace for building a Novation Supernova II emulator around a distributable Motorola DSP56362 emulation crate.
 

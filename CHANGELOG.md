@@ -2,6 +2,15 @@
 
 All notable changes to Astronova will be documented in this file.
 
+## 0.1.2 - 2026-05-22
+
+### Fixed
+
+- Stripped non-whitespace control characters from `astronova-docs` extracted reference text before whitespace normalization.
+- Guarded DSP56362 linear effective-address resolution against out-of-range direct register variants.
+- Preserved the faulting DSP program counter when instruction execution returns an error.
+- Fixed the local reference README table so standard Markdown renderers display it correctly.
+
 ## 0.1.1 - 2026-05-22
 
 ### Added

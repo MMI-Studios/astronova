@@ -99,6 +99,7 @@ struct ExecutionEffects {
     register_change: Option<RegisterChange>,
     address_register_change: Option<RegisterChange>,
     memory_access: Option<MemoryAccess>,
+    next_pc: Option<u32>,
 }
 
 /// Motorola DSP56362 emulator state.
@@ -179,8 +180,9 @@ impl Dsp56362 {
         } else {
             None
         };
-        self.registers.pc = pc.wrapping_add(u32::from(decoded.word_count)) & Word24::MASK;
+        let sequential_pc = pc.wrapping_add(u32::from(decoded.word_count)) & Word24::MASK;
         let effects = self.execute(decoded.instruction, extension_word)?;
+        self.registers.pc = effects.next_pc.unwrap_or(sequential_pc);
         Ok(InstructionTrace {
             pc,
             opcode,
@@ -242,17 +244,17 @@ impl Dsp56362 {
         extension_word: Option<Word24>,
     ) -> Result<ExecutionEffects> {
         match program_control {
-            ProgramControl::JumpShort { address } => {
-                self.registers.pc = u32::from(address) & Word24::MASK;
-                Ok(ExecutionEffects::default())
-            }
+            ProgramControl::JumpShort { address } => Ok(ExecutionEffects {
+                next_pc: Some(u32::from(address) & Word24::MASK),
+                ..ExecutionEffects::default()
+            }),
             ProgramControl::Jump { address } => {
                 let resolved = self.resolve_effective_address("JMP", address, extension_word)?;
-                self.registers.pc = resolved.address & Word24::MASK;
                 Ok(ExecutionEffects {
                     address_register_change: resolved
                         .register_update
                         .map(address_register_update_to_change),
+                    next_pc: Some(resolved.address & Word24::MASK),
                     ..ExecutionEffects::default()
                 })
             }
@@ -844,6 +846,28 @@ mod tests {
         assert_eq!(dsp.registers().sr.raw(), 0x00_12_34);
         assert_eq!(trace.next_pc, 2);
         assert_eq!(trace.extension_word, Some(crate::Word24::new(0x00_00_0a)));
+    }
+
+    #[test]
+    fn leaves_pc_on_faulting_instruction_when_execution_fails() {
+        let mut dsp = Dsp56362::new(DspConfig {
+            program_words: 1,
+            x_words: 1,
+            y_words: 1,
+        });
+        dsp.load_program_words(0, &[crate::Word24::new(0x05_12_a8)])
+            .unwrap();
+
+        let error = dsp.step().unwrap_err();
+
+        assert!(matches!(
+            error,
+            crate::DspError::UnsupportedRegisterTransfer {
+                instruction: "MOVEC",
+                register: 8,
+            }
+        ));
+        assert_eq!(dsp.registers().pc, 0);
     }
 
     #[test]

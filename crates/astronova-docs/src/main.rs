@@ -214,7 +214,12 @@ fn meaningful_lines(text: &str) -> Vec<String> {
 }
 
 fn clean_line(line: &str) -> String {
-    line.split_whitespace().collect::<Vec<_>>().join(" ")
+    line.chars()
+        .filter(|char| !char.is_control() || char.is_whitespace())
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn is_meaningful_line(line: &str) -> bool {
@@ -508,6 +513,14 @@ mod tests {
     fn cleans_meaningful_lines() {
         let lines = meaningful_lines(" \n  DSP56362   User   Manual \n  123 \n");
         assert_eq!(lines, ["DSP56362 User Manual"]);
+    }
+
+    #[test]
+    fn strips_non_whitespace_control_chars_when_cleaning_lines() {
+        assert_eq!(
+            super::clean_line("\u{1b}[31m DSP56362\tUser\nManual \u{7}"),
+            "[31m DSP56362 User Manual"
+        );
     }
 
     #[test]

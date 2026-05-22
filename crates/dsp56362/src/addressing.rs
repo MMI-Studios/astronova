@@ -92,44 +92,48 @@ pub fn resolve_linear(
     offset_registers: &[u32; 8],
 ) -> Option<EffectiveAddressResolution> {
     match mode {
-        EffectiveAddress::PostSubtractOffset(register) => Some(resolve_post_update(
-            register,
-            address_registers,
-            address_registers[usize::from(register)]
-                .wrapping_sub(offset_registers[usize::from(register)])
-                & Word24::MASK,
-        )),
-        EffectiveAddress::PostAddOffset(register) => Some(resolve_post_update(
-            register,
-            address_registers,
-            address_registers[usize::from(register)]
-                .wrapping_add(offset_registers[usize::from(register)])
-                & Word24::MASK,
-        )),
-        EffectiveAddress::PostDecrement(register) => Some(resolve_post_update(
-            register,
-            address_registers,
-            address_registers[usize::from(register)].wrapping_sub(1) & Word24::MASK,
-        )),
-        EffectiveAddress::PostIncrement(register) => Some(resolve_post_update(
-            register,
-            address_registers,
-            address_registers[usize::from(register)].wrapping_add(1) & Word24::MASK,
-        )),
-        EffectiveAddress::RegisterIndirect(register) => Some(EffectiveAddressResolution {
-            address: address_registers[usize::from(register)] & Word24::MASK,
-            register_update: None,
-        }),
-        EffectiveAddress::IndexedByOffset(register) => Some(EffectiveAddressResolution {
-            address: address_registers[usize::from(register)]
-                .wrapping_add(offset_registers[usize::from(register)])
-                & Word24::MASK,
-            register_update: None,
-        }),
+        EffectiveAddress::PostSubtractOffset(register) => {
+            let index = register_index(register, address_registers)?;
+            let after =
+                address_registers[index].wrapping_sub(offset_registers[index]) & Word24::MASK;
+            resolve_post_update(register, address_registers, after)
+        }
+        EffectiveAddress::PostAddOffset(register) => {
+            let index = register_index(register, address_registers)?;
+            let after =
+                address_registers[index].wrapping_add(offset_registers[index]) & Word24::MASK;
+            resolve_post_update(register, address_registers, after)
+        }
+        EffectiveAddress::PostDecrement(register) => {
+            let index = register_index(register, address_registers)?;
+            let after = address_registers[index].wrapping_sub(1) & Word24::MASK;
+            resolve_post_update(register, address_registers, after)
+        }
+        EffectiveAddress::PostIncrement(register) => {
+            let index = register_index(register, address_registers)?;
+            let after = address_registers[index].wrapping_add(1) & Word24::MASK;
+            resolve_post_update(register, address_registers, after)
+        }
+        EffectiveAddress::RegisterIndirect(register) => {
+            let index = register_index(register, address_registers)?;
+            Some(EffectiveAddressResolution {
+                address: address_registers[index] & Word24::MASK,
+                register_update: None,
+            })
+        }
+        EffectiveAddress::IndexedByOffset(register) => {
+            let index = register_index(register, address_registers)?;
+            Some(EffectiveAddressResolution {
+                address: address_registers[index].wrapping_add(offset_registers[index])
+                    & Word24::MASK,
+                register_update: None,
+            })
+        }
         EffectiveAddress::PreDecrement(register) => {
-            let before = address_registers[usize::from(register)] & Word24::MASK;
+            let index = register_index(register, address_registers)?;
+            let before = address_registers[index] & Word24::MASK;
             let after = before.wrapping_sub(1) & Word24::MASK;
-            address_registers[usize::from(register)] = after;
+            address_registers[index] = after;
             Some(EffectiveAddressResolution {
                 address: after,
                 register_update: Some(AddressRegisterUpdate {
@@ -149,17 +153,23 @@ fn resolve_post_update(
     register: u8,
     address_registers: &mut [u32; 8],
     after: u32,
-) -> EffectiveAddressResolution {
-    let before = address_registers[usize::from(register)] & Word24::MASK;
-    address_registers[usize::from(register)] = after;
-    EffectiveAddressResolution {
+) -> Option<EffectiveAddressResolution> {
+    let index = register_index(register, address_registers)?;
+    let before = address_registers[index] & Word24::MASK;
+    address_registers[index] = after;
+    Some(EffectiveAddressResolution {
         address: before,
         register_update: Some(AddressRegisterUpdate {
             register,
             before,
             after,
         }),
-    }
+    })
+}
+
+fn register_index(register: u8, address_registers: &[u32; 8]) -> Option<usize> {
+    let index = usize::from(register);
+    (index < address_registers.len()).then_some(index)
 }
 
 #[cfg(test)]
@@ -231,5 +241,40 @@ mod tests {
         assert_eq!(resolved.address, 0x15);
         assert_eq!(r[4], 0x10);
         assert_eq!(resolved.register_update, None);
+    }
+
+    #[test]
+    fn rejects_out_of_range_direct_register_modes() {
+        let mut r = [0; 8];
+        let n = [0; 8];
+
+        assert_eq!(
+            resolve_linear(EffectiveAddress::PostSubtractOffset(8), &mut r, &n),
+            None
+        );
+        assert_eq!(
+            resolve_linear(EffectiveAddress::PostAddOffset(8), &mut r, &n),
+            None
+        );
+        assert_eq!(
+            resolve_linear(EffectiveAddress::PostDecrement(8), &mut r, &n),
+            None
+        );
+        assert_eq!(
+            resolve_linear(EffectiveAddress::PostIncrement(8), &mut r, &n),
+            None
+        );
+        assert_eq!(
+            resolve_linear(EffectiveAddress::RegisterIndirect(8), &mut r, &n),
+            None
+        );
+        assert_eq!(
+            resolve_linear(EffectiveAddress::IndexedByOffset(8), &mut r, &n),
+            None
+        );
+        assert_eq!(
+            resolve_linear(EffectiveAddress::PreDecrement(8), &mut r, &n),
+            None
+        );
     }
 }
