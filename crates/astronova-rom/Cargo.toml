@@ -1,0 +1,12 @@
+[package]
+name = "astronova-rom"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "ROM inspection tools for Astronova firmware characterization"
+
+[dependencies]
+
+[lints]
+workspace = true

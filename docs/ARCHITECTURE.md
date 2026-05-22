@@ -11,6 +11,8 @@ its own, while the Supernova II integration and binary targets stay separate.
 - Program, X, and Y memory spaces.
 - Register file and reset state.
 - Instruction fetch, decode, and execution hooks.
+- Reference-backed implementation status is tracked in
+  `docs/DSP56362_IMPLEMENTATION.md`.
 
 It must not know about Novation products, ROM file paths, audio plugins, UI, or
 host-specific concerns.
@@ -25,6 +27,10 @@ host-specific concerns.
 
 `astronova-standalone` is an executable host for debugging and eventual desktop
 use.
+
+`astronova-rom` is a firmware characterization tool. It reports checksums,
+entropy, byte distributions, repeated byte runs, candidate 24-bit word views,
+and printable strings from user-provided ROM files.
 
 `astronova-plugin` is the DAW-facing crate. Plugin format dependencies should be
 kept here so the emulator crate remains reusable in other projects.

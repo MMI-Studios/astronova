@@ -1,0 +1,12 @@
+[package]
+name = "astronova-docs"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Local documentation inspection tools for Astronova references"
+
+[dependencies]
+
+[lints]
+workspace = true

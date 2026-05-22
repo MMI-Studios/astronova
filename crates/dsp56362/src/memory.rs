@@ -96,8 +96,8 @@ mod tests {
     #[test]
     fn reads_and_writes_words() {
         let mut memory = MemorySpace::new(MemorySpaceKind::X, 2);
-        memory.write(1, Word24::new(0xabcdef)).unwrap();
-        assert_eq!(memory.read(1).unwrap().raw(), 0xabcdef);
+        memory.write(1, Word24::new(0x00ab_cdef)).unwrap();
+        assert_eq!(memory.read(1).unwrap().raw(), 0x00ab_cdef);
     }
 
     #[test]
