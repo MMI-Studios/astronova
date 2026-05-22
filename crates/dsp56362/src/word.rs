@@ -2,7 +2,7 @@
 
 use core::ops::{BitAnd, BitOr, BitXor, Not};
 
-/// A DSP563xx 24-bit word stored in the low bits of a `u32`.
+/// A `DSP563xx` 24-bit word stored in the low bits of a `u32`.
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Word24(u32);
 

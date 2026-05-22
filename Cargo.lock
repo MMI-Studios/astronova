@@ -10,11 +10,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "astronova-docs"
+version = "0.1.0"
+
+[[package]]
 name = "astronova-plugin"
 version = "0.1.0"
 dependencies = [
  "astronova-core",
 ]
+
+[[package]]
+name = "astronova-rom"
+version = "0.1.0"
 
 [[package]]
 name = "astronova-standalone"

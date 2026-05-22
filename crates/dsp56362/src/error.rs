@@ -20,6 +20,25 @@ pub enum DspError {
         /// Byte length supplied by the caller.
         len: usize,
     },
+    /// The instruction is decoded, but its register operands are not supported yet.
+    UnsupportedRegisterTransfer {
+        /// Instruction family name.
+        instruction: &'static str,
+        /// Register field that is not implemented yet.
+        register: u8,
+    },
+    /// The instruction uses an addressing mode not supported by execution yet.
+    UnsupportedAddressingMode {
+        /// Instruction family name.
+        instruction: &'static str,
+        /// Encoded addressing mode name.
+        mode: &'static str,
+    },
+    /// The instruction needs an extension word, but none was fetched.
+    MissingExtensionWord {
+        /// Instruction family name.
+        instruction: &'static str,
+    },
 }
 
 impl core::fmt::Display for DspError {
@@ -35,6 +54,22 @@ impl core::fmt::Display for DspError {
             ),
             Self::ProgramImageNotWordAligned { len } => {
                 write!(f, "program image length {len} is not divisible by 3")
+            }
+            Self::UnsupportedRegisterTransfer {
+                instruction,
+                register,
+            } => write!(
+                f,
+                "{instruction} register field 0x{register:02x} is not implemented yet"
+            ),
+            Self::UnsupportedAddressingMode { instruction, mode } => {
+                write!(
+                    f,
+                    "{instruction} addressing mode {mode} is not implemented yet"
+                )
+            }
+            Self::MissingExtensionWord { instruction } => {
+                write!(f, "{instruction} expected an extension word")
             }
         }
     }

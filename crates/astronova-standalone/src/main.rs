@@ -27,15 +27,44 @@ fn main() -> Result<(), Box<dyn Error>> {
         mapping_label(engine.firmware_mapping())
     );
 
+    if engine.firmware_mapping() == FirmwareMapping::ByteWideBootstrap {
+        println!(
+            "Boot stream loaded {} words at P:0x{:06x}",
+            engine.boot_word_count().unwrap_or(0),
+            engine.boot_start_address().unwrap_or(0)
+        );
+        println!(
+            "Boot stream consumed {} bytes; {} trailing bytes remain in the firmware image",
+            engine.boot_consumed_bytes().unwrap_or(0),
+            engine.boot_trailing_bytes().unwrap_or(0)
+        );
+    }
+
     if engine.firmware_mapping() == FirmwareMapping::ExternalBootRom && args.steps > 0 {
         println!(
-            "External EPROM boot mapping is not implemented yet; stepping the reset DSP image."
+            "External EPROM boot mapping is not implemented yet; previewing raw EPROM bytes as packed 24-bit words."
         );
+        let preview_words = (firmware.bytes().len() / 3).min(128 * 1024);
+        let preview_len = preview_words * 3;
+        engine
+            .dsp_mut()
+            .load_program_bytes(0, &firmware.bytes()[..preview_len])?;
+        engine.dsp_mut().reset();
     }
 
     for _ in 0..args.steps {
         let trace = engine.step_instruction()?;
-        println!("pc=0x{:06x} opcode=0x{:06x}", trace.pc, trace.opcode.raw());
+        println!(
+            "pc=0x{:06x} opcode=0x{:06x} next=0x{:06x} decoded={:?} ext={:?} reg={:?} addr={:?} mem={:?}",
+            trace.pc,
+            trace.opcode.raw(),
+            trace.next_pc,
+            trace.decoded.instruction,
+            trace.extension_word,
+            trace.register_change,
+            trace.address_register_change,
+            trace.memory_access
+        );
     }
 
     Ok(())
@@ -72,6 +101,7 @@ fn print_usage() {
 fn mapping_label(mapping: FirmwareMapping) -> &'static str {
     match mapping {
         FirmwareMapping::PackedProgramWords => "packed 24-bit program image",
+        FirmwareMapping::ByteWideBootstrap => "DSP56362 byte-wide bootstrap stream",
         FirmwareMapping::ExternalBootRom => "external EPROM image",
     }
 }

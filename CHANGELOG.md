@@ -2,6 +2,25 @@
 
 All notable changes to Astronova will be documented in this file.
 
+## 0.1.1 - 2026-05-22
+
+### Added
+
+- Added `astronova-rom` for firmware ROM characterization.
+- Added DSP56362 reference tracking and implementation checklist documentation.
+- Added a local reference manifest for DSP56362 and Supernova II PDF sources.
+- Added `astronova-docs` for local PDF reference inspection.
+- Added DSP status register helpers, accumulator scaffolding, and a typed instruction decoder skeleton.
+- Confirmed DSP56300 CCR bit positions and added typed `nop`/compact `movec` decoder cases.
+- Added execution for compact `movec` immediate/control and control/R/N register transfers.
+- Added instruction trace metadata for next PC and primary register writes.
+- Added effective-address decoding and linear R/N address-generation helpers.
+- Added decode and execution support for X/Y memory-control `movec` forms with memory-access and address-writeback tracing.
+- Added short absolute memory-control `movec`, extension-word fetch tracing, simple R/N register `move`, and standalone raw EPROM preview tracing.
+- Added DSP56362 mode-1 byte-wide bootstrap stream mapping for Supernova II EPROM images.
+- Added bootstrap stream byte accounting to the standalone target and DSP56362 bootstrap header reporting to `astronova-rom`.
+- Added DSP56300-backed `jmp` short/effective-address decoding and PC-changing execution.
+
 ## 0.1.0 - 2026-05-13
 
 ### Added

@@ -12,6 +12,8 @@ The project does not include firmware ROMs. End users must provide their own leg
 - `crates/astronova-core`: Supernova II runtime that loads firmware and owns the DSP instance.
 - `crates/astronova-standalone`: command-line/standalone executable target.
 - `crates/astronova-plugin`: plugin binary crate boundary for DAW-facing formats.
+- `crates/astronova-rom`: firmware ROM characterization command.
+- `crates/astronova-docs`: local reference PDF inspection command.
 
 ## Current Status
 
@@ -41,6 +43,34 @@ With npm:
 
 ```powershell
 npm run run -- --rom .\firmware\supernova2.bin --steps 16
+```
+
+## ROM Inspection
+
+Use the ROM inspection tool to characterize a user-provided firmware image before
+implementing boot mapping or instruction decoding:
+
+```powershell
+npm run rom:inspect -- ".\firmware\Supernova II Rack OS V2.0 0x03CEE713.BIN"
+```
+
+The report includes size, checksums, entropy, common byte values, repeated byte
+runs, candidate 24-bit word views, and printable ASCII strings. The binary also
+accepts explicit flags when run directly through Cargo:
+
+```powershell
+cargo run -p astronova-rom -- --rom ".\firmware\Supernova II Rack OS V2.0 0x03CEE713.BIN" --words 16
+```
+
+## DSP56362 Work Plan
+
+Reference needs and implementation status for the DSP emulator are tracked in
+`docs/DSP56362_IMPLEMENTATION.md` and `docs/references/README.md`.
+
+Local reference PDFs can be inspected with:
+
+```powershell
+npm run docs:inspect
 ```
 
 ## Versioning

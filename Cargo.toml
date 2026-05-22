@@ -4,6 +4,8 @@ members = [
     "crates/astronova-core",
     "crates/astronova-standalone",
     "crates/astronova-plugin",
+    "crates/astronova-rom",
+    "crates/astronova-docs",
 ]
 resolver = "3"
 
