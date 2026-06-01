@@ -19,13 +19,14 @@ pub use crate::addressing::{
     AddressRegisterUpdate, EffectiveAddress, EffectiveAddressResolution, resolve_linear,
 };
 pub use crate::core::{
-    Dsp56362, DspConfig, InstructionTrace, MemoryAccess, MemoryAccessKind, RegisterChange,
-    RegisterName,
+    AccumulatorChange, Dsp56362, DspConfig, InstructionTrace, MemoryAccess, MemoryAccessKind,
+    RegisterChange, RegisterName,
 };
 pub use crate::error::{DspError, Result};
 pub use crate::instruction::{
-    ControlRegister, DataRegister, DecodedInstruction, Instruction, MoveControl, MoveData,
-    ProgramControl, decode,
+    AccumulatorRegister, BitManipulation, BitOperation, BitTarget, ControlRegister, DataRegister,
+    DecodedInstruction, Instruction, MoveControl, MoveData, MultiplyKind, ParallelAlu,
+    ParallelInstruction, ParallelMoveOperation, ParallelMoveType, ProgramControl, decode,
 };
 pub use crate::memory::{MemorySpace, MemorySpaceKind};
 pub use crate::registers::Registers;

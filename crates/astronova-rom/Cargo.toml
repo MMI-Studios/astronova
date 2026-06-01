@@ -7,6 +7,9 @@ repository.workspace = true
 description = "ROM inspection tools for Astronova firmware characterization"
 
 [dependencies]
+astronova-supernova = { path = "../astronova-supernova" }
+dsp56300-core = "0.1.2"
+dsp56362 = { path = "../dsp56362" }
 
 [lints]
 workspace = true

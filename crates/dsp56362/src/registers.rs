@@ -33,6 +33,10 @@ pub struct Registers {
     pub n: [u32; 8],
     /// Modifier registers M0-M7.
     pub m: [u32; 8],
+    /// X data registers X0-X1.
+    pub x: [u32; 2],
+    /// Y data registers Y0-Y1.
+    pub y: [u32; 2],
     /// Accumulator A.
     pub a: Accumulator,
     /// Accumulator B.
@@ -56,6 +60,8 @@ impl Default for Registers {
             r: [0; 8],
             n: [0; 8],
             m: [0x00ff_ffff; 8],
+            x: [0; 2],
+            y: [0; 2],
             a: Accumulator::default(),
             b: Accumulator::default(),
         }

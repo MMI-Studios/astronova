@@ -7,6 +7,8 @@ license.workspace = true
 
 [dependencies]
 astronova-core = { path = "../astronova-core" }
+astronova-supernova = { path = "../astronova-supernova" }
+dsp56362 = { path = "../dsp56362" }
 
 [lints]
 workspace = true

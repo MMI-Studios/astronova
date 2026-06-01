@@ -6,6 +6,7 @@ description = "Novation Supernova II emulation core built around the dsp56362 cr
 license.workspace = true
 
 [dependencies]
+astronova-supernova = { path = "../astronova-supernova" }
 dsp56362 = { path = "../dsp56362" }
 
 [lints]

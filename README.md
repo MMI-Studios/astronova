@@ -1,10 +1,20 @@
 # Astronova
 
-![Static Badge](https://img.shields.io/badge/Version-0.1.2-orange)
+![Static Badge](https://img.shields.io/badge/Version-0.1.3-orange)
 
 Astronova is a Rust workspace for building a Novation Supernova II emulator around a distributable Motorola DSP56362 emulation crate.
 
 The project does not include firmware ROMs. End users must provide their own legally obtained Supernova II firmware image at runtime.
+
+## License
+
+Astronova is licensed under the GNU General Public License, version 3 or later.
+See `COPYING` for the full license text.
+
+This project may directly port or adapt DSP56300-family emulator behavior from
+Gearmulator by The Usual Suspects. Gearmulator is GPLv3 licensed and available
+at <https://github.com/dsp56300/gearmulator>. See `NOTICE.md` for attribution
+and third-party reference notes.
 
 ## Workspace
 

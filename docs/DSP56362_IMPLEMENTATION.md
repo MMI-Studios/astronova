@@ -27,8 +27,8 @@ material listed in `docs/references/README.md`.
 | Modifier/address arithmetic | Started | Linear 24-bit updates exist; modulo/reverse-carry behavior still needs reference-backed implementation. |
 | Instruction decoder | Started | Typed decoder skeleton exists with `nop`, compact `movec` register/register, compact `movec` immediate-short/control-register, memory/control `movec`, simple R/N `move`, and unknown opcode handling. |
 | Execution trace | Started | Instruction traces include extension words, next PC, primary register change, address-register writeback, and primary memory access. |
-| ALU/MAC execution | Not started | Needs flags, saturation, rounding, and parallel move behavior. |
-| Program control | Started | `JMP` short and effective-address forms execute; branches, loops, interrupts, and exception flow still needed. |
+| ALU/MAC execution | Started | Simple parallel accumulator/register transfers, `ADD` register, `SUB` accumulator, `MAX`, logical shift-right, and bitwise `AND` execute; flags, saturation, rounding, MAC, and full parallel move behavior still need work. |
+| Program control | Started | `JMP` short/effective-address forms, `BRA` short/long forms, and minimal `RTS` top-of-stack returns execute; conditional branches, loops, interrupts, and exception flow still needed. |
 | Peripherals | Not started | DSP56362-specific timers, host/serial interfaces, PLL, bootstrap behavior. |
 | Cycle accounting | Not started | Needed for audio timing and peripheral scheduling. |
 
@@ -41,13 +41,13 @@ family manual and DSP56362-specific notes.
 | --- | --- | --- | --- |
 | No-op/control | `nop`, `debug`, stop/wait-style control | Started | PC advance and halted/wait state transitions. |
 | Register transfer | `move`, `movec`, `movem`, `movep` | Started | Compact `movec` immediate/control, control/R/N register transfers, X/Y memory/control transfers, short absolute memory/control transfers, and simple R/N `move` register transfers execute. |
-| Parallel moves | X/Y/P moves attached to ALU ops | Not started | Decode ordering and address register updates. |
-| Integer ALU | `add`, `sub`, `cmp`, `neg`, `abs` | Not started | Result, carry, overflow, zero, negative flags. |
+| Parallel moves | X/Y/P moves attached to ALU ops | Started | X/Y effective-address move classification exists in traces; execution and latch timing still need implementation. |
+| Integer ALU | `add`, `sub`, `cmp`, `neg`, `abs` | Started | Initial parallel `ADD` register, `SUB` accumulator, and `MAX` result behavior exists; carry, overflow, zero, and negative flags still need reference-backed work. |
 | Logical ALU | `and`, `or`, `eor`, `not` | Not started | Bitwise result and status flag updates. |
-| Shifts/rotates | `asl`, `asr`, `lsl`, `lsr`, rotate variants | Not started | Carry/extension behavior and sign handling. |
+| Shifts/rotates | `asl`, `asr`, `lsl`, `lsr`, rotate variants | Started | Initial logical shift-right accumulator behavior exists; carry/extension behavior and sign handling still need work. |
 | Multiply/MAC | `mpy`, `mac`, `macr`, multiply variants | Not started | Accumulator width, rounding, saturation, flags. |
-| Bit manipulation | `bset`, `bclr`, `bchg`, `btst` | Not started | Memory/register targets and condition flags. |
-| Branch/control flow | `jmp`, `jsr`, `rts`, conditional branches | Started | Short and effective-address `JMP` PC changes execute; stack behavior and condition evaluation still needed. |
+| Bit manipulation | `bset`, `bclr`, `bchg`, `btst` | Started | Peripheral `qq` targets execute against X/Y shadow registers with carry feedback; memory/register targets still need implementation. |
+| Branch/control flow | `jmp`, `jsr`, `rts`, conditional branches | Started | Short/effective-address `JMP`, short/long `BRA`, and minimal `RTS` PC changes execute; fuller stack behavior and condition evaluation still needed. |
 | Hardware loops | `do`, `rep`, loop registers | Not started | Loop setup, end address, counter behavior. |
 | Interrupt/exception | `rti`, interrupt entry, priority handling | Not started | Status stacking and vector fetch behavior. |
 | Bootstrap/peripheral access | boot ROM/peripheral-mapped ops | Started | `astronova-core` recognizes DSP56362 mode-1 byte-wide bootstrap streams; host/peripheral boot paths still needed. |
@@ -83,6 +83,12 @@ family manual and DSP56362-specific notes.
   zero-extended into the destination PC.
 - Effective-address `JMP ea` uses `0000101011MMMRRR10000000`; absolute
   addressing consumes one extension word.
+- Short `BRA xxx` uses `00000101000011aaaa0aaaaa`; the 9-bit displacement is
+  sign-extended and added to the current PC.
+- Long `BRA xxxx` uses `000011010001000011000000` plus a signed 24-bit
+  extension-word displacement added to the current PC.
+- `RTS` uses `000000000000000000001100`; it loads `PC` from `SSH`,
+  decrements `SP`, and leaves `SR` unchanged.
 - Table 12-13 defines the common `MMMRRR` effective-address encodings used by
   move forms; the emulator currently resolves their linear R/N behavior only.
 
@@ -94,11 +100,40 @@ three bytes for word count, three bytes for start address, then three bytes per
 recognizes that stream shape for the Supernova II 1 MiB EPROM dumps.
 
 Observed Supernova II Rack/Keyboard images begin with a mode-1 stream that loads
-`0x020000` words starting at `P:0x000014`. The standalone target now starts the
-trace at that boot start address and reports how much of the EPROM image the
-mode-1 stream consumes. In the current 1 MiB dumps, the declared boot stream
-uses `393222` bytes and leaves trailing bytes in the image, so ROM layout work
-must distinguish the initial bootstrap stream from later EPROM-resident data.
-Current traces decode the first four loaded words as `NOP`, then hit repeated
-unknown opcodes such as `0x002803`, `0x280300`, `0x030000`, and `0x000028`.
-That gives us a cleaner next decoder target than the earlier raw byte preview.
+`0x020000` words starting at `P:0x000014`, but the larger 1 MiB Novation OS
+images also contain ASCII product metadata and have an exact whole-file ratio
+of eight bytes per declared word. That means we should treat them as full
+Supernova II OS EPROM images whose board-level boot path still needs modeling,
+not as a raw DSP56362 mode-1 byte stream.
+
+`astronova-core` now keeps large Novation-marked OS images out of direct DSP
+execution until the DSP load path is identified. `astronova-rom` prints 32-bit
+padded 24-bit word views alongside the original 3-byte views, because the early
+ROM bytes include repeated `00 00 03 28` records that the old 3-byte
+interpretation turned into rotating pseudo-opcodes such as `0x002803`,
+`0x280300`, `0x030000`, and `0x000028`.
+
+`astronova-rom --scan-dsp` also uses a reference decoder in the inspection tool
+only to rank candidate 24-bit lanes inside the OS image. The product-neutral
+`dsp56362` crate remains independent; the scanner is a discovery aid for finding
+the DSP load stream and entry path faster.
+
+The new `astronova-supernova` crate adds a Supernova-specific DSP load-stream
+scanner beside that generic instruction-lane scan. It looks for host command
+runs shaped like `command/address/size/data...` blocks across 24-bit and
+32-bit-padded word views, following the same broad DSP boot/load pattern seen in
+Gearmulator's Virus and microQ research. Current hits should be treated as
+candidate offsets only until we confirm the Supernova board loader semantics.
+The comparison command `npm run rom:compare-supernova` currently finds matching
+24-bit big-endian candidate streams across the Rack and Keyboard OS images, and
+the standalone target can opt into loading the best candidate for trace analysis
+with `--load-dsp-candidate`.
+
+`astronova-rom --decode-window <rom> <offset> <view> <count>` can decode a
+specific ROM word lane with the reference decoder. The DSP lane scanner now
+also uses the in-tree DSP56362 decoder to penalize windows that contain reserved
+parallel-move effective-address fields. For Rack OS V2.0, the scanner currently
+prefers cleaner `32be-high24@0` windows around byte `0x00d3c0`; the earlier
+`0x009bc0` window remains useful for `BSET Y:qq` and extension-word testing but
+contains reserved parallel move forms that make it less likely to be a clean
+entry lane.

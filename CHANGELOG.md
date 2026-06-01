@@ -2,6 +2,29 @@
 
 All notable changes to Astronova will be documented in this file.
 
+## 0.1.3 - 2026-05-23
+
+### Added
+
+- Added DSP56300-backed `bra` short/long decoding and PC-relative execution.
+- Added DSP56300-backed `rts` decoding and minimal `SSH`/`SP` return execution.
+- Added large Novation Supernova OS image classification so full hardware firmware is not misloaded as a raw DSP bootstrap stream.
+- Added 32-bit padded 24-bit word views to ROM inspection output for embedded firmware layout work.
+- Added a reference-decoder-backed DSP lane scanner to `astronova-rom` for locating likely instruction regions inside Supernova OS images.
+- Added a Supernova-specific firmware scanner crate for locating plausible host-fed DSP load command streams in OS EPROM images.
+- Added Supernova DSP load candidate extraction previews and firmware-directory comparison output.
+- Added runtime-facing reporting of the best Supernova DSP load candidate when loading OS EPROM images.
+- Added an opt-in standalone analysis path for loading the best Supernova DSP candidate into DSP memory before tracing.
+- Added ROM reference decode helpers plus initial typed placeholders for DSP parallel ALU/move and `bset qq` instruction forms seen in Supernova instruction-lane candidates.
+- Added standalone analysis loading for arbitrary ROM word windows so strong instruction-lane candidates can be traced directly.
+- Added X0/X1/Y0/Y1 register scaffolding, accumulator-change tracing, and first execution behavior for simple parallel accumulator/register ALU transfers.
+- Added reference-backed parallel instruction extension-word length detection for mode-6 move forms.
+- Added peripheral shadow execution for DSP `BSET`/`BCLR`/`BCHG`/`BTST` `qq` bit operations with carry flag feedback.
+- Added richer parallel X/Y effective-address move classification in DSP traces.
+- Added ROM instruction-lane scoring that penalizes invalid DSP56362 parallel move effective-address fields.
+- Added initial accumulator execution for parallel `ADD` register, `SUB` accumulator, `MAX`, and logical shift-right forms.
+- Added GPL-3.0-or-later licensing and attribution notices to allow direct Gearmulator-derived Rust ports.
+
 ## 0.1.2 - 2026-05-22
 
 ### Fixed
