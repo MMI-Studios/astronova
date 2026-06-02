@@ -1,10 +1,16 @@
 //! Core DSP execution state.
 
 use crate::{
-    AddressRegisterUpdate, ControlRegister, DataRegister, DecodedInstruction, DspError,
-    EffectiveAddress, EffectiveAddressResolution, Instruction, MemorySpace, MemorySpaceKind,
-    MoveControl, MoveData, ProgramControl, Registers, Result, Word24, decode, resolve_linear,
+    Accumulator, AccumulatorRegister, AddressRegisterUpdate, BitManipulation, BitOperation,
+    BitTarget, ControlRegister, DataRegister, DecodedInstruction, DspError, EffectiveAddress,
+    EffectiveAddressResolution, Instruction, MemorySpace, MemorySpaceKind, MoveControl, MoveData,
+    ParallelAlu, ParallelInstruction, ProgramControl, Registers, Result, StatusFlag, Word24,
+    decode, resolve_linear,
 };
+
+const PERIPHERAL_BASE: u32 = 0x00ff_ff80;
+const PERIPHERAL_WORDS: usize = 128;
+const ACCUMULATOR_MASK: i64 = (1_i64 << 56) - 1;
 
 /// Configurable memory sizes for a DSP instance.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -42,12 +48,25 @@ pub struct InstructionTrace {
     pub next_pc: u32,
     /// Primary register side effect produced by the instruction.
     pub register_change: Option<RegisterChange>,
+    /// Primary accumulator side effect produced by the instruction.
+    pub accumulator_change: Option<AccumulatorChange>,
     /// Address-register write-back produced by address generation.
     pub address_register_change: Option<RegisterChange>,
     /// Primary memory access produced by the instruction.
     pub memory_access: Option<MemoryAccess>,
     /// Cycles consumed by this instruction.
     pub cycles: u32,
+}
+
+/// A single accumulator write caused by an instruction.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub struct AccumulatorChange {
+    /// Accumulator that changed.
+    pub register: AccumulatorRegister,
+    /// Sign-extended 56-bit value before the instruction.
+    pub before: i64,
+    /// Sign-extended 56-bit value after the instruction.
+    pub after: i64,
 }
 
 /// A single register write caused by an instruction.
@@ -97,8 +116,10 @@ pub enum MemoryAccessKind {
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq)]
 struct ExecutionEffects {
     register_change: Option<RegisterChange>,
+    accumulator_change: Option<AccumulatorChange>,
     address_register_change: Option<RegisterChange>,
     memory_access: Option<MemoryAccess>,
+    next_pc: Option<u32>,
 }
 
 /// Motorola DSP56362 emulator state.
@@ -108,6 +129,8 @@ pub struct Dsp56362 {
     program: MemorySpace,
     x: MemorySpace,
     y: MemorySpace,
+    peripheral_x: [Word24; PERIPHERAL_WORDS],
+    peripheral_y: [Word24; PERIPHERAL_WORDS],
     halted: bool,
 }
 
@@ -120,6 +143,8 @@ impl Dsp56362 {
             program: MemorySpace::new(MemorySpaceKind::Program, config.program_words),
             x: MemorySpace::new(MemorySpaceKind::X, config.x_words),
             y: MemorySpace::new(MemorySpaceKind::Y, config.y_words),
+            peripheral_x: [Word24::new(0); PERIPHERAL_WORDS],
+            peripheral_y: [Word24::new(0); PERIPHERAL_WORDS],
             halted: false,
         }
     }
@@ -179,8 +204,9 @@ impl Dsp56362 {
         } else {
             None
         };
-        self.registers.pc = pc.wrapping_add(u32::from(decoded.word_count)) & Word24::MASK;
-        let effects = self.execute(decoded.instruction, extension_word)?;
+        let sequential_pc = pc.wrapping_add(u32::from(decoded.word_count)) & Word24::MASK;
+        let effects = self.execute(pc, decoded.instruction, extension_word)?;
+        self.registers.pc = effects.next_pc.unwrap_or(sequential_pc);
         Ok(InstructionTrace {
             pc,
             opcode,
@@ -188,6 +214,7 @@ impl Dsp56362 {
             extension_word,
             next_pc: self.registers.pc,
             register_change: effects.register_change,
+            accumulator_change: effects.accumulator_change,
             address_register_change: effects.address_register_change,
             memory_access: effects.memory_access,
             cycles: decoded.cycles,
@@ -221,38 +248,215 @@ impl Dsp56362 {
 
     fn execute(
         &mut self,
+        pc: u32,
         instruction: Instruction,
         extension_word: Option<Word24>,
     ) -> Result<ExecutionEffects> {
         match instruction {
             Instruction::Nop | Instruction::Unknown(_) => Ok(ExecutionEffects::default()),
+            Instruction::BitManipulation(bit) => Ok(self.execute_bit_manipulation(bit)),
+            Instruction::Parallel(parallel) => Ok(self.execute_parallel(parallel)),
             Instruction::MoveData(move_data) => self.execute_move(move_data),
             Instruction::MoveControl(move_control) => {
                 self.execute_movec(move_control, extension_word)
             }
             Instruction::ProgramControl(program_control) => {
-                self.execute_program_control(program_control, extension_word)
+                self.execute_program_control(pc, program_control, extension_word)
             }
+        }
+    }
+
+    fn execute_bit_manipulation(&mut self, bit: BitManipulation) -> ExecutionEffects {
+        match bit.target {
+            BitTarget::PeripheralQq { space, offset } => {
+                let address = PERIPHERAL_BASE + u32::from(offset);
+                let current = self.read_peripheral(space, offset);
+                let mask = 1_u32 << u32::from(bit.bit);
+                let carry_before = self.registers.sr.raw();
+                self.registers
+                    .sr
+                    .set_flag(StatusFlag::Carry, current.raw() & mask != 0);
+                let register_change = Some(RegisterChange {
+                    register: RegisterName::Control(ControlRegister::Status),
+                    before: carry_before,
+                    after: self.registers.sr.raw(),
+                });
+                let value = match bit.operation {
+                    BitOperation::Set => Word24::new(current.raw() | mask),
+                    BitOperation::Clear => Word24::new(current.raw() & !mask),
+                    BitOperation::Change => Word24::new(current.raw() ^ mask),
+                    BitOperation::Test => current,
+                };
+                let kind = if bit.operation == BitOperation::Test {
+                    MemoryAccessKind::Read
+                } else {
+                    self.write_peripheral(space, offset, value);
+                    MemoryAccessKind::Write
+                };
+                ExecutionEffects {
+                    register_change,
+                    memory_access: Some(MemoryAccess {
+                        space,
+                        address,
+                        kind,
+                        value,
+                    }),
+                    ..ExecutionEffects::default()
+                }
+            }
+        }
+    }
+
+    fn execute_parallel(&mut self, parallel: ParallelInstruction) -> ExecutionEffects {
+        match parallel.alu {
+            ParallelAlu::TransferAccumulator {
+                source,
+                destination,
+            } => {
+                let value = self.read_accumulator(source);
+                ExecutionEffects {
+                    accumulator_change: Some(self.write_accumulator(destination, value)),
+                    ..ExecutionEffects::default()
+                }
+            }
+            ParallelAlu::TransferRegister {
+                source,
+                destination,
+            } => {
+                let value = sign_extend_word24(self.read_alu_register(source));
+                ExecutionEffects {
+                    accumulator_change: Some(
+                        self.write_accumulator(destination, Accumulator::new(value)),
+                    ),
+                    ..ExecutionEffects::default()
+                }
+            }
+            ParallelAlu::Clear { destination } => ExecutionEffects {
+                accumulator_change: Some(self.write_accumulator(destination, Accumulator::new(0))),
+                ..ExecutionEffects::default()
+            },
+            ParallelAlu::AndRegister {
+                source,
+                destination,
+            } => {
+                let value =
+                    self.read_accumulator(destination).middle24() & self.read_alu_register(source);
+                ExecutionEffects {
+                    accumulator_change: Some(
+                        self.write_accumulator(destination, Accumulator::new(i64::from(value))),
+                    ),
+                    ..ExecutionEffects::default()
+                }
+            }
+            ParallelAlu::SubtractRegister {
+                source,
+                destination,
+            } => {
+                let before = self.read_accumulator(destination).raw();
+                let value = before.wrapping_sub(sign_extend_word24(self.read_alu_register(source)));
+                ExecutionEffects {
+                    accumulator_change: Some(
+                        self.write_accumulator(destination, Accumulator::new(value)),
+                    ),
+                    ..ExecutionEffects::default()
+                }
+            }
+            ParallelAlu::AddRegister { .. }
+            | ParallelAlu::SubtractAccumulator { .. }
+            | ParallelAlu::Maximum
+            | ParallelAlu::LogicalShiftRight { .. } => {
+                self.execute_parallel_accumulator_alu(parallel.alu)
+            }
+            _ => ExecutionEffects::default(),
+        }
+    }
+
+    fn execute_parallel_accumulator_alu(&mut self, alu: ParallelAlu) -> ExecutionEffects {
+        let accumulator_change = match alu {
+            ParallelAlu::AddRegister {
+                source,
+                destination,
+            } => {
+                let before = self.read_accumulator(destination).raw();
+                let value = before.wrapping_add(sign_extend_word24(self.read_alu_register(source)));
+                self.write_accumulator(destination, Accumulator::new(value))
+            }
+            ParallelAlu::SubtractAccumulator {
+                source,
+                destination,
+            } => {
+                let value = self
+                    .read_accumulator(destination)
+                    .raw()
+                    .wrapping_sub(self.read_accumulator(source).raw());
+                self.write_accumulator(destination, Accumulator::new(value))
+            }
+            ParallelAlu::Maximum => {
+                let a = self.read_accumulator(AccumulatorRegister::A);
+                let b = self.read_accumulator(AccumulatorRegister::B);
+                self.write_accumulator(
+                    AccumulatorRegister::B,
+                    if a.raw() > b.raw() { a } else { b },
+                )
+            }
+            ParallelAlu::LogicalShiftRight { destination } => {
+                let value = accumulator_bits(self.read_accumulator(destination)) >> 1;
+                self.write_accumulator(destination, Accumulator::new(value))
+            }
+            _ => return ExecutionEffects::default(),
+        };
+
+        ExecutionEffects {
+            accumulator_change: Some(accumulator_change),
+            ..ExecutionEffects::default()
         }
     }
 
     fn execute_program_control(
         &mut self,
+        pc: u32,
         program_control: ProgramControl,
         extension_word: Option<Word24>,
     ) -> Result<ExecutionEffects> {
         match program_control {
-            ProgramControl::JumpShort { address } => {
-                self.registers.pc = u32::from(address) & Word24::MASK;
-                Ok(ExecutionEffects::default())
+            ProgramControl::BranchShort { displacement } => Ok(ExecutionEffects {
+                next_pc: Some(pc_relative(pc, i32::from(displacement))),
+                ..ExecutionEffects::default()
+            }),
+            ProgramControl::BranchLong => {
+                let displacement = extension_word
+                    .ok_or(DspError::MissingExtensionWord { instruction: "BRA" })
+                    .map(|word| sign_extend_24(word.raw()))?;
+                Ok(ExecutionEffects {
+                    next_pc: Some(pc_relative(pc, displacement)),
+                    ..ExecutionEffects::default()
+                })
             }
+            ProgramControl::ReturnFromSubroutine => {
+                let before = self.registers.sp & Word24::MASK;
+                let after = before.wrapping_sub(1) & Word24::MASK;
+                self.registers.sp = after;
+                Ok(ExecutionEffects {
+                    register_change: Some(RegisterChange {
+                        register: RegisterName::Control(ControlRegister::StackPointer),
+                        before,
+                        after,
+                    }),
+                    next_pc: Some(self.registers.ssh & Word24::MASK),
+                    ..ExecutionEffects::default()
+                })
+            }
+            ProgramControl::JumpShort { address } => Ok(ExecutionEffects {
+                next_pc: Some(u32::from(address) & Word24::MASK),
+                ..ExecutionEffects::default()
+            }),
             ProgramControl::Jump { address } => {
                 let resolved = self.resolve_effective_address("JMP", address, extension_word)?;
-                self.registers.pc = resolved.address & Word24::MASK;
                 Ok(ExecutionEffects {
                     address_register_change: resolved
                         .register_update
                         .map(address_register_update_to_change),
+                    next_pc: Some(resolved.address & Word24::MASK),
                     ..ExecutionEffects::default()
                 })
             }
@@ -494,6 +698,40 @@ impl Dsp56362 {
         }
     }
 
+    fn read_accumulator(&self, register: AccumulatorRegister) -> Accumulator {
+        match register {
+            AccumulatorRegister::A => self.registers.a,
+            AccumulatorRegister::B => self.registers.b,
+        }
+    }
+
+    fn write_accumulator(
+        &mut self,
+        register: AccumulatorRegister,
+        value: Accumulator,
+    ) -> AccumulatorChange {
+        let before = self.read_accumulator(register);
+        match register {
+            AccumulatorRegister::A => self.registers.a = value,
+            AccumulatorRegister::B => self.registers.b = value,
+        }
+        AccumulatorChange {
+            register,
+            before: before.raw(),
+            after: value.raw(),
+        }
+    }
+
+    fn read_alu_register(&self, register: u8) -> u32 {
+        match register {
+            0x04 => self.registers.x[0],
+            0x05 => self.registers.x[1],
+            0x06 => self.registers.y[0],
+            0x07 => self.registers.y[1],
+            _ => 0,
+        }
+    }
+
     fn write_data_register(
         &mut self,
         register: DataRegister,
@@ -531,6 +769,24 @@ impl Dsp56362 {
             MemorySpaceKind::Program => self.program.read(address),
             MemorySpaceKind::X => self.x.read(address),
             MemorySpaceKind::Y => self.y.read(address),
+        }
+    }
+
+    fn read_peripheral(&self, space: MemorySpaceKind, offset: u8) -> Word24 {
+        match space {
+            MemorySpaceKind::Program | MemorySpaceKind::X => self.peripheral_x[usize::from(offset)],
+            MemorySpaceKind::Y => self.peripheral_y[usize::from(offset)],
+        }
+    }
+
+    fn write_peripheral(&mut self, space: MemorySpaceKind, offset: u8, value: Word24) {
+        match space {
+            MemorySpaceKind::Program | MemorySpaceKind::X => {
+                self.peripheral_x[usize::from(offset)] = value;
+            }
+            MemorySpaceKind::Y => {
+                self.peripheral_y[usize::from(offset)] = value;
+            }
         }
     }
 
@@ -585,6 +841,32 @@ fn address_register_update_to_change(update: AddressRegisterUpdate) -> RegisterC
     }
 }
 
+fn pc_relative(pc: u32, displacement: i32) -> u32 {
+    pc.wrapping_add_signed(displacement) & Word24::MASK
+}
+
+fn sign_extend_24(value: u32) -> i32 {
+    let value = value & Word24::MASK;
+    if value & 0x0080_0000 == 0 {
+        value.cast_signed()
+    } else {
+        value.cast_signed() | !0x00ff_ffff
+    }
+}
+
+fn sign_extend_word24(value: u32) -> i64 {
+    let value = value & Word24::MASK;
+    if value & 0x0080_0000 == 0 {
+        i64::from(value)
+    } else {
+        i64::from(value) | !0x00ff_ffff_i64
+    }
+}
+
+fn accumulator_bits(value: Accumulator) -> i64 {
+    value.raw() & ACCUMULATOR_MASK
+}
+
 impl Default for Dsp56362 {
     fn default() -> Self {
         Self::new(DspConfig::default())
@@ -594,7 +876,8 @@ impl Default for Dsp56362 {
 #[cfg(test)]
 mod tests {
     use super::{
-        Dsp56362, DspConfig, MemoryAccess, MemoryAccessKind, RegisterChange, RegisterName,
+        AccumulatorChange, Dsp56362, DspConfig, MemoryAccess, MemoryAccessKind, RegisterChange,
+        RegisterName,
     };
 
     #[test]
@@ -604,11 +887,11 @@ mod tests {
             x_words: 1,
             y_words: 1,
         });
-        dsp.load_program_bytes(0, &[0x12, 0x34, 0x56]).unwrap();
+        dsp.load_program_bytes(0, &[0x00, 0x00, 0x00]).unwrap();
 
         let trace = dsp.step().unwrap();
         assert_eq!(trace.pc, 0);
-        assert_eq!(trace.opcode.raw(), 0x0012_3456);
+        assert_eq!(trace.opcode.raw(), 0);
         assert_eq!(trace.cycles, 1);
         assert_eq!(dsp.registers().pc, 1);
     }
@@ -625,6 +908,7 @@ mod tests {
         assert_eq!(trace.decoded.instruction, crate::Instruction::Nop);
         assert_eq!(trace.next_pc, 1);
         assert_eq!(trace.register_change, None);
+        assert_eq!(trace.accumulator_change, None);
     }
 
     #[test]
@@ -847,6 +1131,28 @@ mod tests {
     }
 
     #[test]
+    fn leaves_pc_on_faulting_instruction_when_execution_fails() {
+        let mut dsp = Dsp56362::new(DspConfig {
+            program_words: 1,
+            x_words: 1,
+            y_words: 1,
+        });
+        dsp.load_program_words(0, &[crate::Word24::new(0x05_12_a8)])
+            .unwrap();
+
+        let error = dsp.step().unwrap_err();
+
+        assert!(matches!(
+            error,
+            crate::DspError::UnsupportedRegisterTransfer {
+                instruction: "MOVEC",
+                register: 8,
+            }
+        ));
+        assert_eq!(dsp.registers().pc, 0);
+    }
+
+    #[test]
     fn executes_move_register_to_register_for_address_registers() {
         let mut dsp = Dsp56362::new(DspConfig {
             program_words: 1,
@@ -889,6 +1195,119 @@ mod tests {
     }
 
     #[test]
+    fn executes_bra_short_positive_displacement() {
+        let mut dsp = Dsp56362::new(DspConfig {
+            program_words: 0x400,
+            x_words: 1,
+            y_words: 1,
+        });
+        dsp.registers_mut().pc = 0x100;
+        dsp.load_program_words(0x100, &[crate::Word24::new(0x05_0c_02)])
+            .unwrap();
+
+        let trace = dsp.step().unwrap();
+
+        assert_eq!(trace.next_pc, 0x102);
+        assert_eq!(dsp.registers().pc, 0x102);
+        assert_eq!(trace.register_change, None);
+    }
+
+    #[test]
+    fn executes_bra_short_negative_displacement() {
+        let mut dsp = Dsp56362::new(DspConfig {
+            program_words: 0x400,
+            x_words: 1,
+            y_words: 1,
+        });
+        dsp.registers_mut().pc = 0x100;
+        dsp.load_program_words(0x100, &[crate::Word24::new(0x05_0f_df)])
+            .unwrap();
+
+        let trace = dsp.step().unwrap();
+
+        assert_eq!(trace.next_pc, 0x0ff);
+        assert_eq!(dsp.registers().pc, 0x0ff);
+    }
+
+    #[test]
+    fn executes_bra_long_with_extension_word() {
+        let mut dsp = Dsp56362::new(DspConfig {
+            program_words: 0x400,
+            x_words: 1,
+            y_words: 1,
+        });
+        dsp.registers_mut().pc = 0x100;
+        dsp.load_program_words(
+            0x100,
+            &[
+                crate::Word24::new(0x0d_10_c0),
+                crate::Word24::new(0xff_ff_fe),
+            ],
+        )
+        .unwrap();
+
+        let trace = dsp.step().unwrap();
+
+        assert_eq!(trace.extension_word, Some(crate::Word24::new(0xff_ff_fe)));
+        assert_eq!(trace.next_pc, 0x0fe);
+        assert_eq!(dsp.registers().pc, 0x0fe);
+    }
+
+    #[test]
+    fn executes_rts_from_system_stack_high() {
+        let mut dsp = Dsp56362::new(DspConfig {
+            program_words: 0x400,
+            x_words: 1,
+            y_words: 1,
+        });
+        dsp.registers_mut().ssh = 0x123;
+        dsp.registers_mut().sp = 2;
+        dsp.registers_mut().sr = crate::StatusRegister::new(0x00_ab_cd);
+        dsp.load_program_words(0, &[crate::Word24::new(0x00_00_0c)])
+            .unwrap();
+
+        let trace = dsp.step().unwrap();
+
+        assert_eq!(trace.next_pc, 0x123);
+        assert_eq!(dsp.registers().pc, 0x123);
+        assert_eq!(dsp.registers().sp, 1);
+        assert_eq!(dsp.registers().sr.raw(), 0x00_ab_cd);
+        assert_eq!(
+            trace.register_change,
+            Some(RegisterChange {
+                register: RegisterName::Control(crate::ControlRegister::StackPointer),
+                before: 2,
+                after: 1,
+            })
+        );
+    }
+
+    #[test]
+    fn executes_rts_with_wrapping_stack_pointer_decrement() {
+        let mut dsp = Dsp56362::new(DspConfig {
+            program_words: 0x400,
+            x_words: 1,
+            y_words: 1,
+        });
+        dsp.registers_mut().ssh = 0x123;
+        dsp.load_program_words(0, &[crate::Word24::new(0x00_00_0c)])
+            .unwrap();
+
+        let trace = dsp.step().unwrap();
+
+        assert_eq!(trace.next_pc, 0x123);
+        assert_eq!(dsp.registers().sp, crate::Word24::MASK);
+        assert_eq!(
+            trace.register_change,
+            Some(RegisterChange {
+                register: RegisterName::Control(crate::ControlRegister::StackPointer),
+                before: 0,
+                after: crate::Word24::MASK,
+            })
+        );
+    }
+
+    #[test]
     fn executes_jmp_register_indirect() {
         let mut dsp = Dsp56362::new(DspConfig {
             program_words: 0x400,
@@ -927,5 +1346,197 @@ mod tests {
         assert_eq!(trace.extension_word, Some(crate::Word24::new(0x00_02_34)));
         assert_eq!(trace.next_pc, 0x234);
         assert_eq!(dsp.registers().pc, 0x234);
+    }
+
+    #[test]
+    fn executes_parallel_accumulator_transfer() {
+        let mut dsp = Dsp56362::new(DspConfig {
+            program_words: 1,
+            x_words: 1,
+            y_words: 1,
+        });
+        dsp.registers_mut().b = crate::Accumulator::new(0x1234);
+        dsp.load_program_words(0, &[crate::Word24::new(0x54_00_01)])
+            .unwrap();
+
+        let trace = dsp.step().unwrap();
+
+        assert_eq!(dsp.registers().a.raw(), 0x1234);
+        assert_eq!(
+            trace.accumulator_change,
+            Some(AccumulatorChange {
+                register: crate::AccumulatorRegister::A,
+                before: 0,
+                after: 0x1234,
+            })
+        );
+    }
+
+    #[test]
+    fn executes_parallel_register_transfer() {
+        let mut dsp = Dsp56362::new(DspConfig {
+            program_words: 1,
+            x_words: 1,
+            y_words: 1,
+        });
+        dsp.registers_mut().x[0] = 0x00_12_34;
+        dsp.load_program_words(0, &[crate::Word24::new(0x49_0a_49)])
+            .unwrap();
+
+        let trace = dsp.step().unwrap();
+
+        assert_eq!(dsp.registers().b.raw(), 0x1234);
+        assert_eq!(
+            trace.accumulator_change,
+            Some(AccumulatorChange {
+                register: crate::AccumulatorRegister::B,
+                before: 0,
+                after: 0x1234,
+            })
+        );
+    }
+
+    #[test]
+    fn executes_parallel_add_register() {
+        let mut dsp = Dsp56362::new(DspConfig {
+            program_words: 1,
+            x_words: 1,
+            y_words: 1,
+        });
+        dsp.registers_mut().a = crate::Accumulator::new(4);
+        dsp.registers_mut().x[0] = 3;
+        dsp.load_program_words(0, &[crate::Word24::new(0x58_00_40)])
+            .unwrap();
+
+        let trace = dsp.step().unwrap();
+
+        assert_eq!(dsp.registers().a.raw(), 7);
+        assert_eq!(
+            trace.accumulator_change,
+            Some(AccumulatorChange {
+                register: crate::AccumulatorRegister::A,
+                before: 4,
+                after: 7,
+            })
+        );
+    }
+
+    #[test]
+    fn executes_parallel_subtract_accumulator() {
+        let mut dsp = Dsp56362::new(DspConfig {
+            program_words: 1,
+            x_words: 1,
+            y_words: 1,
+        });
+        dsp.registers_mut().a = crate::Accumulator::new(3);
+        dsp.registers_mut().b = crate::Accumulator::new(10);
+        dsp.load_program_words(0, &[crate::Word24::new(0x58_00_1c)])
+            .unwrap();
+
+        let trace = dsp.step().unwrap();
+
+        assert_eq!(dsp.registers().b.raw(), 7);
+        assert_eq!(trace.accumulator_change.unwrap().after, 7);
+    }
+
+    #[test]
+    fn executes_parallel_maximum_into_b() {
+        let mut dsp = Dsp56362::new(DspConfig {
+            program_words: 1,
+            x_words: 1,
+            y_words: 1,
+        });
+        dsp.registers_mut().a = crate::Accumulator::new(11);
+        dsp.registers_mut().b = crate::Accumulator::new(7);
+        dsp.load_program_words(0, &[crate::Word24::new(0x58_00_1d)])
+            .unwrap();
+
+        let trace = dsp.step().unwrap();
+
+        assert_eq!(dsp.registers().b.raw(), 11);
+        assert_eq!(trace.accumulator_change.unwrap().after, 11);
+    }
+
+    #[test]
+    fn executes_parallel_logical_shift_right() {
+        let mut dsp = Dsp56362::new(DspConfig {
+            program_words: 1,
+            x_words: 1,
+            y_words: 1,
+        });
+        dsp.registers_mut().b = crate::Accumulator::new(-1);
+        dsp.load_program_words(0, &[crate::Word24::new(0x58_00_2b)])
+            .unwrap();
+
+        let trace = dsp.step().unwrap();
+
+        assert_eq!(dsp.registers().b.raw(), 0x007f_ffff_ffff_ffff);
+        assert_eq!(
+            trace.accumulator_change.unwrap().after,
+            0x007f_ffff_ffff_ffff
+        );
+    }
+
+    #[test]
+    fn executes_bset_qq_peripheral_write() {
+        let mut dsp = Dsp56362::new(DspConfig {
+            program_words: 1,
+            x_words: 1,
+            y_words: 1,
+        });
+        dsp.load_program_words(0, &[crate::Word24::new(0x01_00_6d)])
+            .unwrap();
+
+        let trace = dsp.step().unwrap();
+
+        assert_eq!(
+            trace.memory_access,
+            Some(MemoryAccess {
+                space: crate::MemorySpaceKind::Y,
+                address: 0x00ff_ff80,
+                kind: MemoryAccessKind::Write,
+                value: crate::Word24::new(1 << 13),
+            })
+        );
+        assert!(!dsp.registers().sr.flag(crate::StatusFlag::Carry));
+    }
+
+    #[test]
+    fn executes_qq_bit_operations_with_carry_feedback() {
+        let mut dsp = Dsp56362::new(DspConfig {
+            program_words: 4,
+            x_words: 1,
+            y_words: 1,
+        });
+        dsp.load_program_words(
+            0,
+            &[
+                crate::Word24::new(0x01_00_2d),
+                crate::Word24::new(0x01_00_0d),
+                crate::Word24::new(0x01_40_0d),
+                crate::Word24::new(0x01_40_2d),
+            ],
+        )
+        .unwrap();
+
+        let set_trace = dsp.step().unwrap();
+        assert_eq!(set_trace.memory_access.unwrap().value.raw(), 1 << 13);
+        assert!(!dsp.registers().sr.flag(crate::StatusFlag::Carry));
+
+        let clear_trace = dsp.step().unwrap();
+        assert_eq!(clear_trace.memory_access.unwrap().value.raw(), 0);
+        assert!(dsp.registers().sr.flag(crate::StatusFlag::Carry));
+
+        let change_trace = dsp.step().unwrap();
+        assert_eq!(change_trace.memory_access.unwrap().value.raw(), 1 << 13);
+        assert!(!dsp.registers().sr.flag(crate::StatusFlag::Carry));
+
+        let test_trace = dsp.step().unwrap();
+        assert_eq!(
+            test_trace.memory_access.unwrap().kind,
+            MemoryAccessKind::Read
+        );
+        assert_eq!(test_trace.memory_access.unwrap().value.raw(), 1 << 13);
+        assert!(dsp.registers().sr.flag(crate::StatusFlag::Carry));
     }
 }

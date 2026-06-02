@@ -8,6 +8,27 @@ use std::{fs, path::Path};
 
 use dsp56362::{Dsp56362, DspConfig, InstructionTrace, Result as DspResult, Word24};
 
+/// Summary of the best Supernova-specific DSP load-stream candidate.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub struct SupernovaDspLoadCandidate {
+    /// Source byte offset where the candidate stream begins.
+    pub byte_offset: usize,
+    /// Source byte offset immediately after the candidate stream.
+    pub end_byte_offset: usize,
+    /// Number of command blocks parsed from the candidate.
+    pub block_count: usize,
+    /// Total data words declared by the candidate.
+    pub data_word_count: u32,
+    /// Heuristic confidence score.
+    pub score: u32,
+    /// Number of reconstructed memory writes.
+    pub extracted_write_count: usize,
+    /// Number of reconstructed data words.
+    pub extracted_word_count: usize,
+    /// Optional jump/start entry point.
+    pub entry_point: Option<u32>,
+}
+
 /// How a firmware image was mapped into the emulated machine.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum FirmwareMapping {
@@ -15,6 +36,8 @@ pub enum FirmwareMapping {
     PackedProgramWords,
     /// Bytes matched the DSP56362 byte-wide EPROM bootstrap stream format.
     ByteWideBootstrap,
+    /// Bytes look like a full Supernova II OS EPROM image.
+    SupernovaOsImage,
     /// Bytes were retained as an external boot ROM image.
     ExternalBootRom,
 }
@@ -71,6 +94,8 @@ pub struct SupernovaEngine {
     boot_start_address: Option<u32>,
     boot_word_count: Option<u32>,
     boot_consumed_bytes: Option<usize>,
+    supernova_dsp_load_candidate: Option<SupernovaDspLoadCandidate>,
+    supernova_dsp_load_image: Option<astronova_supernova::DspLoadImage>,
 }
 
 impl SupernovaEngine {
@@ -95,16 +120,26 @@ impl SupernovaEngine {
                 boot_start_address: Some(boot_image.start_address),
                 boot_word_count: Some(boot_image.word_count),
                 boot_consumed_bytes: Some(boot_image.consumed_len),
+                supernova_dsp_load_candidate: None,
+                supernova_dsp_load_image: None,
             });
         }
 
         let mut dsp = Dsp56362::new(DspConfig::default());
-        let firmware_mapping = if firmware.bytes().len().is_multiple_of(3) {
+        let firmware_mapping = if looks_like_supernova_os_image(firmware.bytes()) {
+            FirmwareMapping::SupernovaOsImage
+        } else if firmware.bytes().len().is_multiple_of(3) {
             dsp.load_program_bytes(0, firmware.bytes())?;
             FirmwareMapping::PackedProgramWords
         } else {
             FirmwareMapping::ExternalBootRom
         };
+        let (supernova_dsp_load_candidate, supernova_dsp_load_image) =
+            if firmware_mapping == FirmwareMapping::SupernovaOsImage {
+                best_supernova_dsp_load_candidate(firmware.bytes())
+            } else {
+                (None, None)
+            };
         dsp.reset();
         Ok(Self {
             dsp,
@@ -113,6 +148,8 @@ impl SupernovaEngine {
             boot_start_address: None,
             boot_word_count: None,
             boot_consumed_bytes: None,
+            supernova_dsp_load_candidate,
+            supernova_dsp_load_image,
         })
     }
 
@@ -153,6 +190,58 @@ impl SupernovaEngine {
             Some(consumed) => Some(self.firmware_size.saturating_sub(consumed)),
             None => None,
         }
+    }
+
+    /// Returns the best Supernova DSP load-stream candidate, if one was found.
+    #[must_use]
+    pub const fn supernova_dsp_load_candidate(&self) -> Option<SupernovaDspLoadCandidate> {
+        self.supernova_dsp_load_candidate
+    }
+
+    /// Applies the best Supernova DSP load candidate into DSP memory for analysis.
+    ///
+    /// This is intentionally opt-in because the command stream shape is still a
+    /// candidate, not a confirmed board boot sequence.
+    pub fn load_supernova_dsp_candidate_for_analysis(
+        &mut self,
+    ) -> DspResult<Option<SupernovaDspLoadCandidate>> {
+        let Some(image) = self.supernova_dsp_load_image.clone() else {
+            return Ok(None);
+        };
+
+        for write in &image.writes {
+            let words = write
+                .words
+                .iter()
+                .copied()
+                .map(Word24::new)
+                .collect::<Vec<_>>();
+            match write.space {
+                astronova_supernova::DspMemorySpace::Program => {
+                    self.dsp.load_program_words(write.address, &words)?;
+                }
+                astronova_supernova::DspMemorySpace::X => {
+                    for (offset, word) in words.iter().copied().enumerate() {
+                        self.dsp
+                            .write_x(write.address + offset_to_u32(offset), word)?;
+                    }
+                }
+                astronova_supernova::DspMemorySpace::Y
+                | astronova_supernova::DspMemorySpace::PackedXY => {
+                    for (offset, word) in words.iter().copied().enumerate() {
+                        self.dsp
+                            .write_y(write.address + offset_to_u32(offset), word)?;
+                    }
+                }
+                astronova_supernova::DspMemorySpace::Jump => {}
+            }
+        }
+
+        self.dsp.reset();
+        if let Some(entry_point) = image.entry_point {
+            self.dsp.registers_mut().pc = entry_point;
+        }
+        Ok(self.supernova_dsp_load_candidate)
     }
 
     /// Returns immutable access to the DSP.
@@ -204,6 +293,9 @@ impl ByteWideBootstrapImage {
         if word_count == 0 || expected_len > bytes.len() {
             return None;
         }
+        if looks_like_supernova_os_image(bytes) {
+            return None;
+        }
 
         let words = bytes[6..expected_len]
             .chunks_exact(3)
@@ -231,6 +323,48 @@ impl ByteWideBootstrapImage {
 
 fn read_bootstrap_word(bytes: &[u8]) -> u32 {
     u32::from(bytes[0]) | (u32::from(bytes[1]) << 8) | (u32::from(bytes[2]) << 16)
+}
+
+fn looks_like_supernova_os_image(bytes: &[u8]) -> bool {
+    const MIN_OS_IMAGE_BYTES: usize = 512 * 1024;
+    bytes.len() >= MIN_OS_IMAGE_BYTES
+        && bytes
+            .windows(b"NOVATION".len())
+            .any(|window| window == b"NOVATION")
+}
+
+fn best_supernova_dsp_load_candidate(
+    bytes: &[u8],
+) -> (
+    Option<SupernovaDspLoadCandidate>,
+    Option<astronova_supernova::DspLoadImage>,
+) {
+    let candidate = astronova_supernova::scan_dsp_load_candidates(bytes, 1)
+        .into_iter()
+        .next();
+    let Some(candidate) = candidate else {
+        return (None, None);
+    };
+    let image = astronova_supernova::extract_candidate_image(bytes, &candidate);
+    let Some(image) = image else {
+        return (None, None);
+    };
+
+    let summary = SupernovaDspLoadCandidate {
+        byte_offset: candidate.byte_offset,
+        end_byte_offset: candidate.end_byte_offset(),
+        block_count: candidate.block_count,
+        data_word_count: candidate.data_word_count,
+        score: candidate.score,
+        extracted_write_count: image.writes.len(),
+        extracted_word_count: image.data_word_count(),
+        entry_point: image.entry_point,
+    };
+    (Some(summary), Some(image))
+}
+
+fn offset_to_u32(offset: usize) -> u32 {
+    u32::try_from(offset).unwrap_or(u32::MAX)
 }
 
 #[cfg(test)]
@@ -297,5 +431,66 @@ mod tests {
         );
         assert_eq!(engine.boot_consumed_bytes(), Some(9));
         assert_eq!(engine.boot_trailing_bytes(), Some(2));
+    }
+
+    #[test]
+    fn keeps_large_novation_os_image_out_of_direct_dsp_loading() {
+        let mut bytes = vec![0; 512 * 1024];
+        bytes[0..6].copy_from_slice(&[
+            0x00, 0x00, 0x02, // mode-1-looking word count if read LSB first
+            0x14, 0x00, 0x00, // mode-1-looking start address if read LSB first
+        ]);
+        bytes[0x110..0x118].copy_from_slice(b"NOVATION");
+
+        let engine = SupernovaEngine::from_firmware(&FirmwareImage::from_bytes(bytes)).unwrap();
+
+        assert_eq!(engine.firmware_mapping(), FirmwareMapping::SupernovaOsImage);
+        assert_eq!(engine.boot_start_address(), None);
+    }
+
+    #[test]
+    fn reports_best_supernova_dsp_load_candidate() {
+        let mut bytes = vec![0; 512 * 1024];
+        bytes[0x110..0x118].copy_from_slice(b"NOVATION");
+        let stream = [
+            0, 0, 0, // write P
+            0, 1, 0, // P:$100
+            0, 0, 8, // eight words
+            0x12, 0x34, 0x56, 0xab, 0xcd, 0xef, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, 5, 5, 5, 6, 6,
+            6, 0, 0, 4, // jump
+            0, 1, 0, // entry P:$100
+        ];
+        bytes[0x2000..0x2000 + stream.len()].copy_from_slice(&stream);
+
+        let engine = SupernovaEngine::from_firmware(&FirmwareImage::from_bytes(bytes)).unwrap();
+        let candidate = engine.supernova_dsp_load_candidate().unwrap();
+
+        assert_eq!(candidate.byte_offset, 0x2000);
+        assert_eq!(candidate.block_count, 2);
+        assert_eq!(candidate.extracted_write_count, 1);
+        assert_eq!(candidate.entry_point, Some(0x100));
+    }
+
+    #[test]
+    fn can_apply_supernova_dsp_load_candidate_for_analysis() {
+        let mut bytes = vec![0; 512 * 1024];
+        bytes[0x110..0x118].copy_from_slice(b"NOVATION");
+        let stream = [
+            0, 0, 0, // write P
+            0, 1, 0, // P:$100
+            0, 0, 8, // eight words
+            0, 0, 0, 0, 0, 0x0c, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, 5, 5, 5, 6, 6, 6, 0, 0,
+            4, // jump
+            0, 1, 0, // entry P:$100
+        ];
+        bytes[0x2000..0x2000 + stream.len()].copy_from_slice(&stream);
+        let mut engine = SupernovaEngine::from_firmware(&FirmwareImage::from_bytes(bytes)).unwrap();
+
+        let candidate = engine.load_supernova_dsp_candidate_for_analysis().unwrap();
+
+        assert!(candidate.is_some());
+        assert_eq!(engine.dsp().registers().pc, 0x100);
+        assert_eq!(engine.dsp().read_program(0x100).unwrap().raw(), 0x0000_0000);
+        assert_eq!(engine.dsp().read_program(0x101).unwrap().raw(), 0x0000_000c);
     }
 }

@@ -1,0 +1,12 @@
+[package]
+name = "astronova-supernova"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Novation Supernova II board and firmware analysis helpers"
+
+[dependencies]
+
+[lints]
+workspace = true

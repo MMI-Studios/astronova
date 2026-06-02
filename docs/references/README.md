@@ -14,20 +14,15 @@ by git except for `.gitkeep`; track document identity and implementation use in
 
 ## Needed References
 
-| ------------------------------------------------------------------------------------------------------------------------- |
 | Reference                                       | Purpose                                                  | Local Status |
 | ----------------------------------------------- | -------------------------------------------------------- | ------------ |
 | Motorola DSP56300 Family Manual                 | Core architecture, instruction set, addressing           | Needed       |
 |                                                 | modes, status bits, interrupt flow, and cycle behavior.  |              |
-| ------------------------------------------------------------------------------------------------------------------------- |
 | Motorola DSP56362 Technical Data / User Manual  | DSP56362-specific memory map, peripherals, boot modes,   | Needed       |
 |                                                 | and electrical integration details.                      |              |
-| ------------------------------------------------------------------------------------------------------------------------- |
 | Novation Supernova II service or hardware notes | External ROM wiring, board memory map, codec/DAC path,   | Needed       |
 |                                                 | MIDI/control surface integration, and glue logic.        |              |
-| ------------------------------------------------------------------------------------------------------------------------- |
 | Supernova II firmware EPROM pack notes          | Firmware version identification and checksum convention. | Present      |
-| ------------------------------------------------------------------------------------------------------------------------- |
 
 See `MANIFEST.md` for the current local PDF inventory.
 
