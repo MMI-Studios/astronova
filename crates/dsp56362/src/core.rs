@@ -4,8 +4,8 @@ use crate::{
     Accumulator, AccumulatorRegister, AddressRegisterUpdate, BitManipulation, BitOperation,
     BitTarget, ControlRegister, DataRegister, DecodedInstruction, DspError, EffectiveAddress,
     EffectiveAddressResolution, Instruction, MemorySpace, MemorySpaceKind, MoveControl, MoveData,
-    ParallelAlu, ParallelInstruction, ProgramControl, Registers, Result, StatusFlag, Word24,
-    decode, resolve_linear,
+    ParallelAlu, ParallelInstruction, ParallelMoveOperation, ProgramControl, Registers, Result,
+    StatusFlag, Word24, decode, resolve_linear,
 };
 
 const PERIPHERAL_BASE: u32 = 0x00ff_ff80;
@@ -177,6 +177,11 @@ impl Dsp56362 {
         self.program.load_words(start_address, words)
     }
 
+    /// Clears all program-memory words.
+    pub fn clear_program_memory(&mut self) {
+        self.program.clear();
+    }
+
     /// Loads big-endian packed 24-bit program bytes into P memory.
     pub fn load_program_bytes(&mut self, start_address: u32, bytes: &[u8]) -> Result<()> {
         if !bytes.len().is_multiple_of(3) {
@@ -255,7 +260,7 @@ impl Dsp56362 {
         match instruction {
             Instruction::Nop | Instruction::Unknown(_) => Ok(ExecutionEffects::default()),
             Instruction::BitManipulation(bit) => Ok(self.execute_bit_manipulation(bit)),
-            Instruction::Parallel(parallel) => Ok(self.execute_parallel(parallel)),
+            Instruction::Parallel(parallel) => self.execute_parallel(parallel),
             Instruction::MoveData(move_data) => self.execute_move(move_data),
             Instruction::MoveControl(move_control) => {
                 self.execute_movec(move_control, extension_word)
@@ -307,8 +312,12 @@ impl Dsp56362 {
         }
     }
 
-    fn execute_parallel(&mut self, parallel: ParallelInstruction) -> ExecutionEffects {
-        match parallel.alu {
+    fn execute_parallel(&mut self, parallel: ParallelInstruction) -> Result<ExecutionEffects> {
+        if parallel.move_operation != ParallelMoveOperation::None {
+            return Err(DspError::UnsupportedParallelMove);
+        }
+
+        Ok(match parallel.alu {
             ParallelAlu::TransferAccumulator {
                 source,
                 destination,
@@ -368,7 +377,7 @@ impl Dsp56362 {
                 self.execute_parallel_accumulator_alu(parallel.alu)
             }
             _ => ExecutionEffects::default(),
-        }
+        })
     }
 
     fn execute_parallel_accumulator_alu(&mut self, alu: ParallelAlu) -> ExecutionEffects {
@@ -876,9 +885,22 @@ impl Default for Dsp56362 {
 #[cfg(test)]
 mod tests {
     use super::{
-        AccumulatorChange, Dsp56362, DspConfig, MemoryAccess, MemoryAccessKind, RegisterChange,
-        RegisterName,
+        AccumulatorChange, Dsp56362, DspConfig, ExecutionEffects, MemoryAccess, MemoryAccessKind,
+        RegisterChange, RegisterName,
     };
+
+    fn execute_parallel_without_move(
+        dsp: &mut Dsp56362,
+        alu: crate::ParallelAlu,
+    ) -> ExecutionEffects {
+        dsp.execute_parallel(crate::ParallelInstruction {
+            alu,
+            move_type: crate::ParallelMoveType::Pm0,
+            move_operation: crate::ParallelMoveOperation::None,
+            opcode: crate::Word24::new(0),
+        })
+        .unwrap()
+    }
 
     #[test]
     fn loads_program_bytes_and_steps() {
@@ -894,6 +916,21 @@ mod tests {
         assert_eq!(trace.opcode.raw(), 0);
         assert_eq!(trace.cycles, 1);
         assert_eq!(dsp.registers().pc, 1);
+    }
+
+    #[test]
+    fn clears_program_memory() {
+        let mut dsp = Dsp56362::new(DspConfig {
+            program_words: 2,
+            x_words: 1,
+            y_words: 1,
+        });
+        dsp.load_program_words(1, &[crate::Word24::new(0x12_34_56)])
+            .unwrap();
+
+        dsp.clear_program_memory();
+
+        assert_eq!(dsp.read_program(1).unwrap(), crate::Word24::default());
     }
 
     #[test]
@@ -1356,14 +1393,18 @@ mod tests {
             y_words: 1,
         });
         dsp.registers_mut().b = crate::Accumulator::new(0x1234);
-        dsp.load_program_words(0, &[crate::Word24::new(0x54_00_01)])
-            .unwrap();
 
-        let trace = dsp.step().unwrap();
+        let effects = execute_parallel_without_move(
+            &mut dsp,
+            crate::ParallelAlu::TransferAccumulator {
+                source: crate::AccumulatorRegister::B,
+                destination: crate::AccumulatorRegister::A,
+            },
+        );
 
         assert_eq!(dsp.registers().a.raw(), 0x1234);
         assert_eq!(
-            trace.accumulator_change,
+            effects.accumulator_change,
             Some(AccumulatorChange {
                 register: crate::AccumulatorRegister::A,
                 before: 0,
@@ -1380,14 +1421,18 @@ mod tests {
             y_words: 1,
         });
         dsp.registers_mut().x[0] = 0x00_12_34;
-        dsp.load_program_words(0, &[crate::Word24::new(0x49_0a_49)])
-            .unwrap();
 
-        let trace = dsp.step().unwrap();
+        let effects = execute_parallel_without_move(
+            &mut dsp,
+            crate::ParallelAlu::TransferRegister {
+                source: 4,
+                destination: crate::AccumulatorRegister::B,
+            },
+        );
 
         assert_eq!(dsp.registers().b.raw(), 0x1234);
         assert_eq!(
-            trace.accumulator_change,
+            effects.accumulator_change,
             Some(AccumulatorChange {
                 register: crate::AccumulatorRegister::B,
                 before: 0,
@@ -1405,14 +1450,18 @@ mod tests {
         });
         dsp.registers_mut().a = crate::Accumulator::new(4);
         dsp.registers_mut().x[0] = 3;
-        dsp.load_program_words(0, &[crate::Word24::new(0x58_00_40)])
-            .unwrap();
 
-        let trace = dsp.step().unwrap();
+        let effects = execute_parallel_without_move(
+            &mut dsp,
+            crate::ParallelAlu::AddRegister {
+                source: 4,
+                destination: crate::AccumulatorRegister::A,
+            },
+        );
 
         assert_eq!(dsp.registers().a.raw(), 7);
         assert_eq!(
-            trace.accumulator_change,
+            effects.accumulator_change,
             Some(AccumulatorChange {
                 register: crate::AccumulatorRegister::A,
                 before: 4,
@@ -1430,13 +1479,17 @@ mod tests {
         });
         dsp.registers_mut().a = crate::Accumulator::new(3);
         dsp.registers_mut().b = crate::Accumulator::new(10);
-        dsp.load_program_words(0, &[crate::Word24::new(0x58_00_1c)])
-            .unwrap();
 
-        let trace = dsp.step().unwrap();
+        let effects = execute_parallel_without_move(
+            &mut dsp,
+            crate::ParallelAlu::SubtractAccumulator {
+                source: crate::AccumulatorRegister::A,
+                destination: crate::AccumulatorRegister::B,
+            },
+        );
 
         assert_eq!(dsp.registers().b.raw(), 7);
-        assert_eq!(trace.accumulator_change.unwrap().after, 7);
+        assert_eq!(effects.accumulator_change.unwrap().after, 7);
     }
 
     #[test]
@@ -1448,13 +1501,11 @@ mod tests {
         });
         dsp.registers_mut().a = crate::Accumulator::new(11);
         dsp.registers_mut().b = crate::Accumulator::new(7);
-        dsp.load_program_words(0, &[crate::Word24::new(0x58_00_1d)])
-            .unwrap();
 
-        let trace = dsp.step().unwrap();
+        let effects = execute_parallel_without_move(&mut dsp, crate::ParallelAlu::Maximum);
 
         assert_eq!(dsp.registers().b.raw(), 11);
-        assert_eq!(trace.accumulator_change.unwrap().after, 11);
+        assert_eq!(effects.accumulator_change.unwrap().after, 11);
     }
 
     #[test]
@@ -1465,16 +1516,37 @@ mod tests {
             y_words: 1,
         });
         dsp.registers_mut().b = crate::Accumulator::new(-1);
-        dsp.load_program_words(0, &[crate::Word24::new(0x58_00_2b)])
-            .unwrap();
 
-        let trace = dsp.step().unwrap();
+        let effects = execute_parallel_without_move(
+            &mut dsp,
+            crate::ParallelAlu::LogicalShiftRight {
+                destination: crate::AccumulatorRegister::B,
+            },
+        );
 
         assert_eq!(dsp.registers().b.raw(), 0x007f_ffff_ffff_ffff);
         assert_eq!(
-            trace.accumulator_change.unwrap().after,
+            effects.accumulator_change.unwrap().after,
             0x007f_ffff_ffff_ffff
         );
+    }
+
+    #[test]
+    fn rejects_parallel_moves_until_execution_is_implemented() {
+        let mut dsp = Dsp56362::new(DspConfig {
+            program_words: 1,
+            x_words: 1,
+            y_words: 1,
+        });
+        dsp.registers_mut().b = crate::Accumulator::new(0x1234);
+        dsp.load_program_words(0, &[crate::Word24::new(0x54_00_01)])
+            .unwrap();
+
+        let error = dsp.step().unwrap_err();
+
+        assert_eq!(error, crate::DspError::UnsupportedParallelMove);
+        assert_eq!(dsp.registers().a.raw(), 0);
+        assert_eq!(dsp.registers().pc, 0);
     }
 
     #[test]

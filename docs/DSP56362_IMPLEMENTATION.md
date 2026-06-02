@@ -26,8 +26,8 @@ material listed in `docs/references/README.md`.
 | Address generation unit | Started | Effective-address decoding and linear R/N arithmetic exist for the common register-indirect forms. |
 | Modifier/address arithmetic | Started | Linear 24-bit updates exist; modulo/reverse-carry behavior still needs reference-backed implementation. |
 | Instruction decoder | Started | Typed decoder skeleton exists with `nop`, compact `movec` register/register, compact `movec` immediate-short/control-register, memory/control `movec`, simple R/N `move`, and unknown opcode handling. |
-| Execution trace | Started | Instruction traces include extension words, next PC, primary register change, address-register writeback, and primary memory access. |
-| ALU/MAC execution | Started | Simple parallel accumulator/register transfers, `ADD` register, `SUB` accumulator, `MAX`, logical shift-right, and bitwise `AND` execute; flags, saturation, rounding, MAC, and full parallel move behavior still need work. |
+| Execution trace | Started | Instruction traces include extension words, next PC, primary register change, accumulator-side effects, address-register writeback, and primary memory access. |
+| ALU/MAC execution | Started | Simple parallel accumulator/register transfers, `ADD` register, `SUB` accumulator, `MAX`, logical shift-right, and `ParallelAlu::AndRegister` execute; flags, saturation, rounding, MAC, and full parallel move behavior still need work. |
 | Program control | Started | `JMP` short/effective-address forms, `BRA` short/long forms, and minimal `RTS` top-of-stack returns execute; conditional branches, loops, interrupts, and exception flow still needed. |
 | Peripherals | Not started | DSP56362-specific timers, host/serial interfaces, PLL, bootstrap behavior. |
 | Cycle accounting | Not started | Needed for audio timing and peripheral scheduling. |
@@ -43,7 +43,7 @@ family manual and DSP56362-specific notes.
 | Register transfer | `move`, `movec`, `movem`, `movep` | Started | Compact `movec` immediate/control, control/R/N register transfers, X/Y memory/control transfers, short absolute memory/control transfers, and simple R/N `move` register transfers execute. |
 | Parallel moves | X/Y/P moves attached to ALU ops | Started | X/Y effective-address move classification exists in traces; execution and latch timing still need implementation. |
 | Integer ALU | `add`, `sub`, `cmp`, `neg`, `abs` | Started | Initial parallel `ADD` register, `SUB` accumulator, and `MAX` result behavior exists; carry, overflow, zero, and negative flags still need reference-backed work. |
-| Logical ALU | `and`, `or`, `eor`, `not` | Not started | Bitwise result and status flag updates. |
+| Logical ALU | `and`, `or`, `eor`, `not` | Started | Initial `ParallelAlu::AndRegister` result behavior exists; status flag updates and remaining logical operations still need work. |
 | Shifts/rotates | `asl`, `asr`, `lsl`, `lsr`, rotate variants | Started | Initial logical shift-right accumulator behavior exists; carry/extension behavior and sign handling still need work. |
 | Multiply/MAC | `mpy`, `mac`, `macr`, multiply variants | Not started | Accumulator width, rounding, saturation, flags. |
 | Bit manipulation | `bset`, `bclr`, `bchg`, `btst` | Started | Peripheral `qq` targets execute against X/Y shadow registers with carry feedback; memory/register targets still need implementation. |

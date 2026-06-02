@@ -930,6 +930,10 @@ fn word_views() -> impl Iterator<Item = WordView> {
 }
 
 fn view_words(bytes: &[u8], view: WordView, byte_offset: usize, count: usize) -> Vec<u32> {
+    if byte_offset >= bytes.len() {
+        return Vec::new();
+    }
+
     bytes[byte_offset..]
         .chunks_exact(view.stride)
         .take(count)
@@ -1031,8 +1035,8 @@ fn is_printable_ascii(byte: u8) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        WordFormat, ascii_strings, crc32, dsp_scan_quality, parse_word24, repeated_runs, view_word,
-        words_be, words_be32_low24, words_le,
+        WordFormat, WordView, ascii_strings, crc32, dsp_scan_quality, parse_word24, repeated_runs,
+        view_word, view_words, words_be, words_be32_low24, words_le,
     };
 
     #[test]
@@ -1077,6 +1081,19 @@ mod tests {
             view_word(&[0x12, 0x34, 0x56, 0xab], WordFormat::BigEndian32High24),
             0x12_34_56
         );
+    }
+
+    #[test]
+    fn returns_no_view_words_for_offsets_at_or_past_eof() {
+        let view = WordView {
+            stride: 3,
+            offset: 0,
+            format: WordFormat::BigEndian24,
+        };
+        let bytes = [0x12, 0x34, 0x56];
+
+        assert!(view_words(&bytes, view, bytes.len(), 1).is_empty());
+        assert!(view_words(&bytes, view, bytes.len() + 1, 1).is_empty());
     }
 
     #[test]

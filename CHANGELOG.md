@@ -2,6 +2,17 @@
 
 All notable changes to Astronova will be documented in this file.
 
+## 0.1.4 - 2026-06-01
+
+### Fixed
+
+- Rejected unimplemented packed X/Y Supernova DSP analysis loads instead of silently writing their payloads as plain Y memory.
+- Prevented ROM word-window inspection from panicking when a requested byte offset is at or past the end of the image.
+- Cleared DSP program memory before standalone ROM-window analysis loads so traces cannot inherit stale firmware words.
+- Prevented shared Supernova ROM-window extraction from panicking when standalone analysis receives an offset at or past EOF.
+- Rejected decoded DSP parallel moves until their memory and address-register side effects are implemented.
+- Corrected the DSP56362 implementation matrix to reflect accumulator tracing and initial logical `AND` execution.
+
 ## 0.1.3 - 2026-05-23
 
 ### Added

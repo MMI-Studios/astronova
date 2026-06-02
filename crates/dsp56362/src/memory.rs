@@ -86,6 +86,11 @@ impl MemorySpace {
         }
         Ok(())
     }
+
+    /// Replaces every word with zero.
+    pub fn clear(&mut self) {
+        self.words.fill(Word24::default());
+    }
 }
 
 #[cfg(test)]
@@ -104,5 +109,15 @@ mod tests {
     fn rejects_out_of_range_access() {
         let memory = MemorySpace::new(MemorySpaceKind::Y, 1);
         assert!(memory.read(1).is_err());
+    }
+
+    #[test]
+    fn clears_words() {
+        let mut memory = MemorySpace::new(MemorySpaceKind::Program, 2);
+        memory.write(1, Word24::new(0x12_34_56)).unwrap();
+
+        memory.clear();
+
+        assert_eq!(memory.read(1).unwrap(), Word24::default());
     }
 }

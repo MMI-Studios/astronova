@@ -226,12 +226,17 @@ impl SupernovaEngine {
                             .write_x(write.address + offset_to_u32(offset), word)?;
                     }
                 }
-                astronova_supernova::DspMemorySpace::Y
-                | astronova_supernova::DspMemorySpace::PackedXY => {
+                astronova_supernova::DspMemorySpace::Y => {
                     for (offset, word) in words.iter().copied().enumerate() {
                         self.dsp
                             .write_y(write.address + offset_to_u32(offset), word)?;
                     }
+                }
+                astronova_supernova::DspMemorySpace::PackedXY => {
+                    return Err(dsp56362::DspError::UnsupportedMemorySpace {
+                        operation: "Supernova DSP load",
+                        space: "packed X/Y",
+                    });
                 }
                 astronova_supernova::DspMemorySpace::Jump => {}
             }
@@ -492,5 +497,39 @@ mod tests {
         assert_eq!(engine.dsp().registers().pc, 0x100);
         assert_eq!(engine.dsp().read_program(0x100).unwrap().raw(), 0x0000_0000);
         assert_eq!(engine.dsp().read_program(0x101).unwrap().raw(), 0x0000_000c);
+    }
+
+    #[test]
+    fn rejects_packed_xy_analysis_loads_until_unpacking_is_implemented() {
+        let mut engine = SupernovaEngine {
+            dsp: dsp56362::Dsp56362::default(),
+            firmware_size: 0,
+            firmware_mapping: FirmwareMapping::SupernovaOsImage,
+            boot_start_address: None,
+            boot_word_count: None,
+            boot_consumed_bytes: None,
+            supernova_dsp_load_candidate: None,
+            supernova_dsp_load_image: Some(astronova_supernova::DspLoadImage {
+                writes: vec![astronova_supernova::DspMemoryWrite {
+                    space: astronova_supernova::DspMemorySpace::PackedXY,
+                    address: 0,
+                    words: vec![0x12_34_56],
+                }],
+                entry_point: None,
+            }),
+        };
+
+        let error = engine
+            .load_supernova_dsp_candidate_for_analysis()
+            .unwrap_err();
+
+        assert_eq!(
+            error,
+            dsp56362::DspError::UnsupportedMemorySpace {
+                operation: "Supernova DSP load",
+                space: "packed X/Y",
+            }
+        );
+        assert_eq!(engine.dsp().read_y(0).unwrap().raw(), 0);
     }
 }

@@ -39,6 +39,15 @@ pub enum DspError {
         /// Instruction family name.
         instruction: &'static str,
     },
+    /// An operation does not support the selected memory-space encoding yet.
+    UnsupportedMemorySpace {
+        /// Operation that encountered the unsupported memory space.
+        operation: &'static str,
+        /// Memory-space name.
+        space: &'static str,
+    },
+    /// A decoded parallel move cannot be executed yet.
+    UnsupportedParallelMove,
 }
 
 impl core::fmt::Display for DspError {
@@ -70,6 +79,12 @@ impl core::fmt::Display for DspError {
             }
             Self::MissingExtensionWord { instruction } => {
                 write!(f, "{instruction} expected an extension word")
+            }
+            Self::UnsupportedMemorySpace { operation, space } => {
+                write!(f, "{operation} memory space {space} is not implemented yet")
+            }
+            Self::UnsupportedParallelMove => {
+                write!(f, "parallel move execution is not implemented yet")
             }
         }
     }

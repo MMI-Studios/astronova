@@ -259,6 +259,10 @@ pub fn extract_view_words(
     byte_offset: usize,
     count: usize,
 ) -> Vec<u32> {
+    if byte_offset >= bytes.len() {
+        return Vec::new();
+    }
+
     bytes[byte_offset..]
         .chunks_exact(view.stride)
         .take(count)
@@ -562,7 +566,9 @@ fn be24(chunk: &[u8]) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{DspMemorySpace, WordFormat, scan_dsp_load_candidates};
+    use super::{
+        DspMemorySpace, WordFormat, WordView, extract_view_words, scan_dsp_load_candidates,
+    };
 
     #[test]
     fn finds_big_endian_command_stream() {
@@ -635,5 +641,18 @@ mod tests {
         assert_eq!(image.writes[0].space, DspMemorySpace::Program);
         assert_eq!(image.writes[0].address, 0x100);
         assert_eq!(image.writes[0].words[0..2], [0x12_34_56, 0xab_cd_ef]);
+    }
+
+    #[test]
+    fn extracts_no_view_words_for_offsets_at_or_past_eof() {
+        let view = WordView {
+            stride: 3,
+            offset: 0,
+            format: WordFormat::BigEndian24,
+        };
+        let bytes = [0x12, 0x34, 0x56];
+
+        assert!(extract_view_words(&bytes, view, bytes.len(), 1).is_empty());
+        assert!(extract_view_words(&bytes, view, bytes.len() + 1, 1).is_empty());
     }
 }

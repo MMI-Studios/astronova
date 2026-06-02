@@ -101,6 +101,7 @@ fn prepare_analysis_program(
         .into_iter()
         .map(dsp56362::Word24::new)
         .collect::<Vec<_>>();
+        engine.dsp_mut().clear_program_memory();
         engine.dsp_mut().load_program_words(0, &words)?;
         engine.dsp_mut().reset();
         println!(
